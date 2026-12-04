@@ -1,0 +1,293 @@
+# OpenAPI 3.1 — Order Management REST API
+openapi: 3.1.0
+info:
+  title: Order Management API
+  version: 1.0.0
+  description: Manage orders and calculate best total prices. BUY uses ascending prices; SELL uses descending
+    prices. The standalone implementation uses synchronous in-memory operations. The proposed cloud design
+    uses durable writes and eventually consistent pricing views. IDs are not reused. JSON int64 fields
+    require integer-aware clients. No authentication is implemented for the assessment.
+servers:
+- url: http://localhost:8080
+  description: Local development endpoint.
+tags:
+- name: Orders
+- name: Pricing
+paths:
+  /v1/orders:
+    post:
+      tags:
+      - Orders
+      operationId: addOrder
+      summary: Add an order
+      description: Add an order with a previously unused ID. In the cloud design success is returned after
+        durable persistence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddOrderRequest'
+            example:
+              orderId: 1
+              symbol: JPM
+              side: BUY
+              amount: 20
+              price: 20
+      responses:
+        '201':
+          description: Order created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddOrderResponse'
+              example:
+                orderId: 1
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          description: The order ID exists or was previously used.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: ORDER_ALREADY_EXISTS
+                message: Order with ID 1 already exists or was previously used.
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/orders/{orderId}:
+    delete:
+      tags:
+      - Orders
+      operationId: removeOrder
+      summary: Remove an order
+      description: Remove an active order by ID. Repeated removal returns 404. IDs are not reused.
+      parameters:
+      - name: orderId
+        in: path
+        required: true
+        description: Unique order identifier.
+        schema:
+          $ref: '#/components/schemas/Int64'
+        example: 1
+      responses:
+        '204':
+          description: Order removed; no response body.
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          description: No active order exists for this ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: ORDER_NOT_FOUND
+                message: Order with ID 1 does not exist.
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/prices:
+    get:
+      tags:
+      - Pricing
+      operationId: calculatePrice
+      summary: Calculate the best total price
+      description: Calculate the total price without changing the order book. BUY uses the lowest prices
+        first; SELL uses the highest prices first. Cloud reads may be eventually consistent. No freshness
+        metadata is returned.
+      parameters:
+      - name: symbol
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Symbol'
+        example: JPM
+      - name: side
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Side'
+        example: BUY
+      - name: amount
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/PositiveInt64'
+        example: 22
+      responses:
+        '200':
+          description: Calculated total price for the requested quantity.
+          headers:
+            Cache-Control:
+              required: true
+              description: Prevents storage of pricing responses by HTTP caches.
+              schema:
+                type: string
+                const: no-store
+              example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PriceResponse'
+              example:
+                symbol: JPM
+                side: BUY
+                amount: 22
+                totalPrice: 442
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          description: Symbol is absent or the requested side is empty in the local pricing view.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                symbolNotFound:
+                  value:
+                    code: SYMBOL_NOT_FOUND
+                    message: No orders exist for symbol JPM.
+                emptySide:
+                  value:
+                    code: ORDER_BOOK_SIDE_EMPTY
+                    message: No SELL orders available for symbol JPM.
+        '422':
+          description: Calculated total exceeds int64 range or a non-empty side has insufficient quantity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                overflow:
+                  value:
+                    code: PRICE_OVERFLOW
+                    message: Calculated total exceeds the signed int64 range.
+                insufficientQuantity:
+                  value:
+                    code: INSUFFICIENT_QUANTITY
+                    message: Requested amount exceeds available quantity.
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  schemas:
+    Int64:
+      type: integer
+      format: int64
+      minimum: -9223372036854775808
+      maximum: 9223372036854775807
+    PositiveInt64:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 9223372036854775807
+    Symbol:
+      type: string
+      minLength: 1
+      example: JPM
+    Side:
+      type: string
+      enum:
+      - BUY
+      - SELL
+    AddOrderRequest:
+      type: object
+      required:
+      - orderId
+      - symbol
+      - side
+      - amount
+      - price
+      properties:
+        orderId:
+          $ref: '#/components/schemas/Int64'
+        symbol:
+          $ref: '#/components/schemas/Symbol'
+        side:
+          $ref: '#/components/schemas/Side'
+        amount:
+          $ref: '#/components/schemas/PositiveInt64'
+        price:
+          $ref: '#/components/schemas/PositiveInt64'
+          description: Unit price, not total order price.
+    AddOrderResponse:
+      type: object
+      required:
+      - orderId
+      properties:
+        orderId:
+          $ref: '#/components/schemas/Int64'
+    PriceResponse:
+      type: object
+      required:
+      - symbol
+      - side
+      - amount
+      - totalPrice
+      properties:
+        symbol:
+          $ref: '#/components/schemas/Symbol'
+        side:
+          $ref: '#/components/schemas/Side'
+        amount:
+          $ref: '#/components/schemas/PositiveInt64'
+        totalPrice:
+          $ref: '#/components/schemas/PositiveInt64'
+          description: Total price across the requested quantity.
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          description: Machine-readable error identifier.
+          enum:
+          - INVALID_REQUEST
+          - ORDER_NOT_FOUND
+          - SYMBOL_NOT_FOUND
+          - ORDER_BOOK_SIDE_EMPTY
+          - ORDER_ALREADY_EXISTS
+          - PRICE_OVERFLOW
+          - INSUFFICIENT_QUANTITY
+          - INTERNAL_ERROR
+          - SERVICE_UNAVAILABLE
+        message:
+          type: string
+          description: Human-readable error description.
+  responses:
+    InvalidRequest:
+      description: Malformed request or parameter outside the input contract.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INVALID_REQUEST
+            message: Request could not be parsed.
+    InternalError:
+      description: Unexpected application failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INTERNAL_ERROR
+            message: An unexpected error occurred.
+    ServiceUnavailable:
+      description: Service or dependency temporarily unavailable, including an unready cloud pricing view.
+        A failed write response may leave the commit outcome unknown.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SERVICE_UNAVAILABLE
+            message: Service temporarily unavailable.
